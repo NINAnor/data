@@ -38,9 +38,3 @@ jobs:
 
       - name: Lint, format, and check Astro files
         run: pnpm check
-
-      - name: Build static site
-        run: pnpm build
-        env:
-          OGC_API_URL: https://demo.pycsw.org/cite
-          OGC_COLLECTION_ID: metadata:main

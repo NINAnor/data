@@ -5,6 +5,12 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { appendSearchQuery, buildSearchQuery } from "../lib/search-query";
 import { parseSearchState, serializeSearchState } from "../lib/search-state";
 import { apiErrorMessage, isCrossOriginError } from "../lib/search-errors";
+import {
+  datasetSlug,
+  loadRecordPreview,
+  loadSearchRecords,
+  searchKeywords,
+} from "../lib/search-catalogue";
 import DatasetPreview from "./DatasetPreview";
 import type {
   CatalogueRecord,
@@ -21,9 +27,7 @@ const MAP_STYLE = "https://tiles.openfreemap.org/styles/liberty";
 interface Props {
   catalogueUrl: string;
   collectionId: string;
-  keywords: string[];
-  detailUrls: Record<string, string>;
-  previewUrls: Record<string, string>;
+  datasetUrlPrefix: string;
   ui: InterfaceStrings;
 }
 
@@ -96,14 +100,10 @@ function isCatalogueRecord(value: unknown): value is CatalogueRecord {
   );
 }
 
-export default function SearchApp({
-  catalogueUrl,
-  collectionId,
-  keywords,
-  detailUrls,
-  previewUrls,
-  ui,
-}: Props) {
+export default function SearchApp({ catalogueUrl, collectionId, datasetUrlPrefix, ui }: Props) {
+  const [keywords, setKeywords] = useState<string[]>([]);
+  const [detailUrls, setDetailUrls] = useState<Record<string, string>>({});
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [query, setQuery] = useState<string>("");
   const [keywordFilter, setKeywordFilter] = useState<string>("");
   const [selectedKeywords, setSelectedKeywords] = useState<string[]>([]);
@@ -129,38 +129,50 @@ export default function SearchApp({
   const requestId = useRef(0);
   const endpointRef = useRef<OgcApiEndpoint | null>(null);
   const appliedSearchKey = useRef<string | null>(null);
+  const previewCache = useRef(new Map<string, Promise<string>>());
 
   stateRef.current = { bbox, drawMode, firstCorner };
 
+  async function connectToCatalogue(
+    endpoint: OgcApiEndpoint,
+    isActive: () => boolean = () => true,
+  ): Promise<void> {
+    try {
+      const collections = await endpoint.recordCollections;
+      if (!isActive()) return;
+      if (!collections.includes(collectionId)) {
+        throw new Error(`Missing Records collection ${collectionId}`);
+      }
+      const records = await loadSearchRecords(endpoint, collectionId);
+      if (!isActive()) return;
+      setKeywords(searchKeywords(records));
+      setReady(true);
+      setFailure("");
+      setStatus("");
+      const restored = readUrlState();
+      setQuery(restored.query);
+      setSelectedKeywords(restored.keywords);
+      setStart(restored.start);
+      setEnd(restored.end);
+      setBbox(restored.bbox);
+      setPage(restored.page);
+      setSubmitted(true);
+      if (restored.bbox) setAreaOpen(true);
+      runSearch(restored, "none");
+    } catch (error) {
+      console.error("OGC API Records connection failed", error);
+      if (!isActive()) return;
+      setReady(false);
+      setFailure("init");
+      setStatus(isCrossOriginError(error) ? ui.cors_error : ui.connect_error);
+    }
+  }
+
   useEffect(() => {
-    endpointRef.current = new OgcApiEndpoint(catalogueUrl);
     let active = true;
-    endpointRef.current.recordCollections
-      .then((collections) => {
-        if (!active) return;
-        if (!collections.includes(collectionId))
-          throw new Error(`Missing Records collection ${collectionId}`);
-        setReady(true);
-        setFailure("");
-        setStatus("");
-        const restored = readUrlState();
-        setQuery(restored.query);
-        setSelectedKeywords(restored.keywords);
-        setStart(restored.start);
-        setEnd(restored.end);
-        setBbox(restored.bbox);
-        setPage(restored.page);
-        setSubmitted(true);
-        if (restored.bbox) setAreaOpen(true);
-        runSearch(restored, "none");
-      })
-      .catch((error) => {
-        console.error("OGC API Records connection failed", error);
-        if (!active) return;
-        setReady(false);
-        setFailure("init");
-        setStatus(isCrossOriginError(error) ? ui.cors_error : ui.connect_error);
-      });
+    const endpoint = new OgcApiEndpoint(catalogueUrl);
+    endpointRef.current = endpoint;
+    void connectToCatalogue(endpoint, () => active);
     return () => {
       active = false;
       requestId.current += 1;
@@ -336,6 +348,44 @@ export default function SearchApp({
         : [];
       const total = Number(document.numberMatched ?? records.length);
       setResults(records);
+      const datasetBase = datasetUrlPrefix.endsWith("/")
+        ? datasetUrlPrefix
+        : `${datasetUrlPrefix}/`;
+      void Promise.all(
+        records.map(async (record) => {
+          const identifier = record.id;
+          let preview = previewCache.current.get(identifier);
+          if (!preview) {
+            preview = loadRecordPreview(record, catalogueUrl).catch((error: unknown) => {
+              console.warn(`Could not load preview for catalogue record ${identifier}`, error);
+              return "";
+            });
+            previewCache.current.set(identifier, preview);
+          }
+          const [slug, previewUrl] = await Promise.all([datasetSlug(identifier), preview]);
+          return {
+            identifier,
+            href: record.properties.type === "dataset" ? `${datasetBase}${slug}/` : "",
+            preview: previewUrl,
+          };
+        }),
+      )
+        .then((items) => {
+          if (id !== requestId.current) return;
+          setDetailUrls((current) => ({
+            ...current,
+            ...Object.fromEntries(
+              items.filter((item) => item.href).map((item) => [item.identifier, item.href]),
+            ),
+          }));
+          setPreviewUrls((current) => ({
+            ...current,
+            ...Object.fromEntries(items.map((item) => [item.identifier, item.preview])),
+          }));
+        })
+        .catch((error: unknown) => {
+          console.error("Could not resolve search result links", error);
+        });
       setMatches(Number.isFinite(total) ? total : records.length);
       if (total && request.page > Math.ceil(total / PAGE_SIZE)) {
         const correctedPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -423,29 +473,9 @@ export default function SearchApp({
   function retry(): void {
     setFailure("");
     setStatus(ui.loading_search);
-    endpointRef.current = new OgcApiEndpoint(catalogueUrl);
-    endpointRef.current.recordCollections
-      .then((collections) => {
-        if (!collections.includes(collectionId))
-          throw new Error(`Missing Records collection ${collectionId}`);
-        setReady(true);
-        setStatus("");
-        const restored = readUrlState();
-        setQuery(restored.query);
-        setSelectedKeywords(restored.keywords);
-        setStart(restored.start);
-        setEnd(restored.end);
-        setBbox(restored.bbox);
-        setPage(restored.page);
-        setSubmitted(true);
-        if (restored.bbox) setAreaOpen(true);
-        runSearch(restored, "none");
-      })
-      .catch((error) => {
-        console.error("Could not reconnect to OGC API Records", error);
-        setFailure("init");
-        setStatus(isCrossOriginError(error) ? ui.cors_error : ui.connect_error);
-      });
+    const endpoint = new OgcApiEndpoint(catalogueUrl);
+    endpointRef.current = endpoint;
+    void connectToCatalogue(endpoint);
   }
 
   useEffect(() => {

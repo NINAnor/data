@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  enableFallbackWithoutWorker,
+  resetFetchOptions,
+  setFetchOptions,
+  sharedFetch,
+} from "@camptocamp/ogc-client";
+import {
   catalogueFetchOptions,
+  catalogueFetchWithAuth,
   fetchCatalogueResource,
   formatErrorBodyExcerpt,
   redactHeadersForDebug,
@@ -93,4 +100,63 @@ test("does not send the CI auth header to a linked external origin", () => {
 
   assert.deepEqual(options.headers, { Accept: "application/xml" });
   assert.equal(options.redirect, undefined);
+});
+
+test("scopes ogc-client auth options to the configured catalogue origin", async () => {
+  const requests: Array<{ url: string; headers: Headers; redirect?: RequestRedirect }> = [];
+  const fetcher = catalogueFetchWithAuth(
+    "https://csw.nina.no",
+    "test-secret",
+    async (input, init) => {
+      requests.push({
+        url: input.toString(),
+        headers: new Headers(init?.headers),
+        redirect: init?.redirect,
+      });
+      return new Response("ok");
+    },
+  );
+
+  await fetcher("https://csw.nina.no/?f=json", {
+    headers: { Accept: "application/json" },
+  });
+  await fetcher("https://external.example/metadata.xml", {
+    headers: { "nina-cf-skip-token": "test-secret" },
+  });
+
+  assert.equal(requests[0]?.headers.get("nina-cf-skip-token"), "test-secret");
+  assert.equal(requests[0]?.redirect, "error");
+  assert.equal(requests[1]?.headers.has("nina-cf-skip-token"), false);
+});
+
+test("passes server auth through sharedFetch without forwarding it to external links", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; headers: Headers; redirect?: RequestRedirect }> = [];
+  const token = "build-only-secret";
+
+  globalThis.fetch = catalogueFetchWithAuth("https://csw.nina.no", token, async (input, init) => {
+    requests.push({
+      url: input.toString(),
+      headers: new Headers(init?.headers),
+      redirect: init?.redirect,
+    });
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  });
+
+  try {
+    enableFallbackWithoutWorker();
+    setFetchOptions({
+      headers: { "nina-cf-skip-token": token },
+      redirect: "error",
+    });
+    await sharedFetch("https://csw.nina.no/?f=json", "GET", true);
+    await sharedFetch("https://external.example/metadata.json", "GET", true);
+
+    assert.equal(requests[0]?.headers.get("nina-cf-skip-token"), token);
+    assert.equal(requests[0]?.redirect, "error");
+    assert.equal(requests[1]?.headers.has("nina-cf-skip-token"), false);
+  } finally {
+    resetFetchOptions();
+    globalThis.fetch = originalFetch;
+  }
 });

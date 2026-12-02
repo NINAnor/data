@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
-import { OgcApiEndpoint } from "@camptocamp/ogc-client";
+import {
+  enableFallbackWithoutWorker,
+  OgcApiEndpoint,
+  setFetchOptions,
+} from "@camptocamp/ogc-client";
 import { getCatalogueInfo, getCatalogueUrl } from "./site";
-import { fetchCatalogueResource } from "./catalogue-fetch";
+import { fetchCatalogueResource, installCatalogueFetchAuth } from "./catalogue-fetch";
 import { parseIsoMetadata } from "./metadata";
 import type {
   CatalogueRecord,
@@ -20,6 +24,15 @@ const detailsCache = new Map<string, Promise<Dataset>>();
 let cataloguePromise: Promise<CatalogueRecord[]> | undefined;
 
 function endpointFor(url = getCatalogueUrl()): OgcApiEndpoint {
+  const token = process.env.BYPASS_HEADER_VALUE;
+  if (token) {
+    enableFallbackWithoutWorker();
+    setFetchOptions({
+      headers: { "nina-cf-skip-token": token },
+      redirect: "error",
+    });
+    installCatalogueFetchAuth(url, token);
+  }
   if (!endpointCache.has(url)) endpointCache.set(url, new OgcApiEndpoint(url));
   return endpointCache.get(url)!;
 }

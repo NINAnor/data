@@ -71,6 +71,54 @@ export function catalogueFetchOptions(
   };
 }
 
+export function catalogueFetchWithAuth(
+  apiRoot: string,
+  token: string,
+  fetchImplementation: typeof fetch = globalThis.fetch,
+): typeof fetch {
+  return (input, init) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    const options = catalogueFetchOptions(url, apiRoot, token);
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
+    const authHeaders = new Headers(options.headers);
+    const authValue = authHeaders.get(AUTH_HEADER);
+    if (authValue) headers.set(AUTH_HEADER, authValue);
+    else headers.delete(AUTH_HEADER);
+
+    return fetchImplementation(input, {
+      ...init,
+      headers,
+      ...(options.redirect ? { redirect: options.redirect } : {}),
+    });
+  };
+}
+
+let originalFetch: typeof fetch | undefined;
+let installedFetch: typeof fetch | undefined;
+let installedApiOrigin: string | undefined;
+let installedToken: string | undefined;
+
+export function installCatalogueFetchAuth(apiRoot: string, token: string | undefined): void {
+  if (!token) return;
+  const apiOrigin = new URL(apiRoot).origin;
+  if (
+    globalThis.fetch === installedFetch &&
+    installedApiOrigin === apiOrigin &&
+    installedToken === token
+  ) {
+    return;
+  }
+
+  const fetchImplementation =
+    globalThis.fetch === installedFetch ? originalFetch! : globalThis.fetch;
+  originalFetch = fetchImplementation;
+  installedFetch = catalogueFetchWithAuth(apiRoot, token, fetchImplementation);
+  installedApiOrigin = apiOrigin;
+  installedToken = token;
+  globalThis.fetch = installedFetch;
+}
+
 export async function fetchCatalogueResource(
   url: string,
   apiRoot: string,

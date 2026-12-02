@@ -1,4 +1,4 @@
-const AUTH_HEADER = "x-nina-e2e-token";
+const AUTH_HEADER = "nina-cf-skip-token";
 
 export function catalogueFetchOptions(
   url: string,

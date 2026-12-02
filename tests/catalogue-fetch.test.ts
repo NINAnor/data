@@ -12,7 +12,7 @@ test("adds the CI auth header only for the configured catalogue origin", () => {
 
   assert.deepEqual(options.headers, {
     Accept: "application/json",
-    "x-nina-e2e-token": "test-secret",
+    "nina-cf-skip-token": "test-secret",
   });
   assert.equal(options.redirect, "error");
 });
